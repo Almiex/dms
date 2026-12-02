@@ -16,10 +16,9 @@ from datetime import date
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
-import plotly.express as px
 import streamlit as st
 
-APP_VERSION = "1.0.0 (2026-12-02)"
+APP_VERSION = "1.1.0 (2026-12-02)"
 
 st.set_page_config(
     page_title="ДМС · дашборд клиники",
@@ -40,7 +39,12 @@ st.markdown(
           padding: 14px 16px; box-shadow: 0 1px 2px rgba(16,24,40,.05);
       }
       div[data-testid="stMetricLabel"] {font-size: .85rem;}
-      div[data-testid="stMetricValue"] {font-size: 1.55rem; white-space: nowrap;}
+      div[data-testid="stMetricValue"] {font-size: 1.55rem;}
+      div[data-testid="stMetric"] {min-height: 118px;}
+      div[data-testid="stPlotlyChart"] {
+          background: #FFFFFF; border: 1px solid #E6E8EB; border-radius: 12px;
+          padding: 14px 14px 6px; box-shadow: 0 1px 2px rgba(16,24,40,.05);
+      }
       .app-caption {color: #8A94A6; font-size: .8rem; margin-bottom: 1.2rem;}
       .kpi-note {color:#667085; font-size:.82rem;}
     </style>
@@ -284,7 +288,7 @@ def agg_services(df: pd.DataFrame) -> pd.DataFrame:
 
 def agg_patients(df: pd.DataFrame) -> pd.DataFrame:
     g = df.groupby("patient_id")
-    return pd.DataFrame(
+    out = pd.DataFrame(
         {
             "Пациент": g["fio"].first(),
             "Страховые": g["insurer"].agg(lambda s: ", ".join(sorted(s.unique()))),
@@ -292,72 +296,102 @@ def agg_patients(df: pd.DataFrame) -> pd.DataFrame:
             "Услуги": g.size(),
             "Выручка": g["ins_cost"].sum(),
         }
-    ).sort_values("Выручка", ascending=False).reset_index(drop=True)
+    ).sort_values("Выручка", ascending=False)
+    return out.reset_index().rename(columns={"patient_id": "_pid"})
 
 
 # ---------------------------------------------------------------- графики
-def _gradient_bar(df, x, y, text, colorscale, horizontal=True, x_title="", y_title=""):
-    """Столбцы с градиентной заливкой по значению."""
-    orientation = "h" if horizontal else "v"
+def _finalize(fig: go.Figure) -> go.Figure:
+    """Общая отделка: прозрачный фон (график лежит в скруглённой карточке),
+    единый стиль всплывающих подсказок."""
+    fig.update_layout(
+        template=PLOTLY_TEMPLATE,
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        hoverlabel=dict(bgcolor="#FFFFFF", bordercolor="#E6E8EB",
+                        font=dict(size=13, color="#101828")),
+    )
+    return fig
+
+
+def chart_daily_revenue(daily: pd.DataFrame) -> go.Figure:
     fig = go.Figure(
         go.Bar(
-            x=df[x] if not horizontal else df[y],
-            y=df[y] if not horizontal else df[x],
-            orientation=orientation,
-            text=text,
-            textposition="outside",
-            cliponaxis=False,
-            marker=dict(
-                color=df[x] if horizontal else df[y],
-                colorscale=colorscale,
-                showscale=False,
-            ),
-            hovertemplate="%{text}<extra></extra>" if horizontal else None,
+            x=daily["date"], y=daily["Выручка"],
+            marker=dict(color=daily["Выручка"], colorscale=SCALE_BLUES, showscale=False),
+            hovertemplate="%{x|%d.%m.%Y}<br>Выручка: %{y:,.0f} ₽<extra></extra>",
         )
     )
     fig.update_layout(
-        template=PLOTLY_TEMPLATE, height=440,
-        margin=dict(l=10, r=90, t=20, b=10),
-        xaxis_title=x_title, yaxis_title=y_title,
-    )
-    return fig
-
-
-def chart_daily(daily: pd.DataFrame) -> go.Figure:
-    fig = go.Figure()
-    fig.add_bar(
-        x=daily["date"], y=daily["Выручка"], name="Выручка, ₽",
-        marker=dict(color=daily["Выручка"], colorscale=SCALE_BLUES, showscale=False),
-        hovertemplate="%{x|%d.%m}: %{y:,.0f} ₽<extra>Выручка</extra>",
-    )
-    fig.add_scatter(
-        x=daily["date"], y=daily["Пациенты"], name="Уникальные пациенты",
-        yaxis="y2", mode="lines+markers", line=dict(color=COLOR_LINE, width=2),
-        hovertemplate="%{x|%d.%m}: %{y} чел.<extra>Пациенты</extra>",
-    )
-    max_p = int(daily["Пациенты"].max()) if len(daily) else 1
-    step = max(1, -(-max_p // 5))  # целый шаг оси пациентов — без дробных тиков
-    fig.update_layout(
-        template=PLOTLY_TEMPLATE, height=420,
-        margin=dict(l=10, r=10, t=30, b=10),
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, x=0),
-        yaxis=dict(title="Выручка, ₽", rangemode="tozero"),
-        yaxis2=dict(title="Пациенты, чел.", overlaying="y", side="right",
-                    range=[0, step * 5.4], dtick=step, tickformat="d",
-                    showgrid=False),
+        height=380, margin=dict(l=10, r=10, t=20, b=10), bargap=0.25,
+        yaxis=dict(title="Выручка, ₽", rangemode="tozero", automargin=True),
         xaxis=dict(title="", tickformat="%d.%m"),
-        bargap=0.25,
     )
-    return fig
+    return _finalize(fig)
+
+
+def chart_daily_patients(daily: pd.DataFrame) -> go.Figure:
+    max_p = int(daily["Пациенты"].max()) if len(daily) else 1
+    step = max(1, -(-max_p // 5))  # целый шаг оси — без дробных тиков
+    fig = go.Figure(
+        go.Bar(
+            x=daily["date"], y=daily["Пациенты"],
+            marker=dict(color=daily["Пациенты"], colorscale=SCALE_GREENS, showscale=False),
+            hovertemplate="%{x|%d.%m.%Y}<br>Пациенты: %{y} чел.<extra></extra>",
+        )
+    )
+    fig.update_layout(
+        height=380, margin=dict(l=10, r=10, t=20, b=10), bargap=0.25,
+        yaxis=dict(title="Пациенты, чел.", range=[0, step * 5.4],
+                   dtick=step, tickformat="d", automargin=True),
+        xaxis=dict(title="", tickformat="%d.%m"),
+    )
+    return _finalize(fig)
 
 
 def chart_top_insurers(ins: pd.DataFrame, metric: str, colorscale, top_n=10) -> go.Figure:
-    d = ins.head(top_n).iloc[::-1]
+    """Горизонтальный топ страховых с богатой подсказкой при наведении."""
+    d = ins.head(top_n).iloc[::-1].reset_index(drop=True)
+    customdata = np.stack(
+        [
+            d["Выручка"].map(fmt_money),
+            d["Доля выручки, %"].map(fmt_pct),
+            d["Пациенты"].astype(str),
+            d["Визиты"].astype(str),
+            d["Средний чек пациента"].map(fmt_money),
+        ],
+        axis=-1,
+    )
     if metric == "Выручка":
         texts = [f"{fmt_money(v)} · {fmt_pct(s)}" for v, s in zip(d["Выручка"], d["Доля выручки, %"])]
+        hover = (
+            "<b>%{y}</b><br>Выручка: %{customdata[0]} (%{customdata[1]} выручки клиники)"
+            "<br>Пациенты: %{customdata[2]} чел. · Визиты: %{customdata[3]}"
+            "<br>Средний чек пациента: %{customdata[4]}<extra></extra>"
+        )
     else:
-        texts = [f"{v}" for v in d[metric]]
-    return _gradient_bar(d, metric, "Страховая", texts, colorscale)
+        texts = [f"{v} чел." for v in d[metric]]
+        hover = (
+            "<b>%{y}</b><br>Пациенты: %{customdata[2]} чел. · Визиты: %{customdata[3]}"
+            "<br>Выручка: %{customdata[0]} (%{customdata[1]} выручки клиники)"
+            "<br>Средний чек пациента: %{customdata[4]}<extra></extra>"
+        )
+    fig = go.Figure(
+        go.Bar(
+            x=d[metric], y=d["Страховая"], orientation="h",
+            text=texts, textposition="outside", cliponaxis=False,
+            marker=dict(color=d[metric], colorscale=colorscale, showscale=False),
+            customdata=customdata, hovertemplate=hover,
+        )
+    )
+    fig.update_layout(
+        height=max(400, 40 * len(d) + 100), bargap=0.3,
+        margin=dict(l=10, r=110, t=20, b=10),
+        yaxis=dict(automargin=True, title=""),
+        xaxis=dict(title="Выручка, ₽" if metric == "Выручка" else "Уникальные пациенты, чел.",
+                   rangemode="tozero", nticks=5, tickangle=0),
+    )
+    return _finalize(fig)
 
 
 def chart_pareto(ins: pd.DataFrame) -> go.Figure:
@@ -367,12 +401,13 @@ def chart_pareto(ins: pd.DataFrame) -> go.Figure:
     fig.add_bar(
         x=d["Страховая"], y=d["Выручка"], name="Выручка",
         marker=dict(color=d["Выручка"], colorscale=SCALE_BLUES, showscale=False),
-        hovertemplate="%{x}: %{y:,.0f} ₽<extra></extra>",
+        customdata=d["Доля выручки, %"].map(fmt_pct),
+        hovertemplate="%{x}<br>Выручка: %{y:,.0f} ₽<br>Доля: %{customdata}<extra></extra>",
     )
     fig.add_scatter(
         x=d["Страховая"], y=d["cum"], name="Накопительная доля, %",
         yaxis="y2", mode="lines+markers", line=dict(color=COLOR_LINE, width=2),
-        hovertemplate="%{x}: %{y:.1f}%<extra>Накоплено</extra>",
+        hovertemplate="%{x}<br>Накоплено: %{y:.1f}% выручки<extra></extra>",
     )
     fig.add_hline(y=80, line_dash="dot", line_color="#98A2B3", yref="y2")
     fig.update_layout(
@@ -384,26 +419,45 @@ def chart_pareto(ins: pd.DataFrame) -> go.Figure:
                     range=[0, 105], showgrid=False),
         xaxis=dict(title="", tickangle=-45),
     )
-    return fig
+    return _finalize(fig)
 
 
 def chart_scatter(ins: pd.DataFrame) -> go.Figure:
-    fig = px.scatter(
-        ins, x="Пациенты", y="Средний чек пациента", size="Выручка",
-        color="Выручка", color_continuous_scale=SCALE_BLUES,
-        hover_name="Страховая", size_max=55,
-        labels={"Средний чек пациента": "Средний чек пациента, ₽",
-                "Пациенты": "Уникальные пациенты, чел."},
+    customdata = np.stack(
+        [
+            ins["Выручка"].map(fmt_money),
+            ins["Визиты"].astype(str),
+            ins["Услуги"].astype(str),
+        ],
+        axis=-1,
+    )
+    fig = go.Figure(
+        go.Scatter(
+            x=ins["Пациенты"], y=ins["Средний чек пациента"],
+            mode="markers", text=ins["Страховая"], customdata=customdata,
+            marker=dict(
+                size=ins["Выручка"], sizemode="area",
+                sizeref=2.0 * ins["Выручка"].max() / (55**2), sizemin=6,
+                color=ins["Выручка"], colorscale=SCALE_BLUES, showscale=False,
+                line=dict(width=1, color="#FFFFFF"),
+            ),
+            hovertemplate=(
+                "<b>%{text}</b><br>Пациенты: %{x} чел."
+                "<br>Средний чек пациента: %{y:,.0f} ₽"
+                "<br>Выручка: %{customdata[0]} · Визиты: %{customdata[1]}"
+                " · Услуги: %{customdata[2]}<extra></extra>"
+            ),
+        )
     )
     med_x, med_y = ins["Пациенты"].median(), ins["Средний чек пациента"].median()
     fig.add_vline(x=med_x, line_dash="dot", line_color="#98A2B3")
     fig.add_hline(y=med_y, line_dash="dot", line_color="#98A2B3")
-    fig.update_traces(marker=dict(line=dict(width=1, color="#FFFFFF")))
     fig.update_layout(
-        template=PLOTLY_TEMPLATE, height=460,
-        margin=dict(l=10, r=10, t=30, b=10), coloraxis_showscale=False,
+        height=460, margin=dict(l=10, r=10, t=30, b=10),
+        xaxis=dict(title="Уникальные пациенты, чел.", rangemode="tozero"),
+        yaxis=dict(title="Средний чек пациента, ₽", rangemode="tozero"),
     )
-    return fig
+    return _finalize(fig)
 
 
 def chart_services(svc: pd.DataFrame, top_n=15) -> go.Figure:
@@ -416,20 +470,36 @@ def chart_services(svc: pd.DataFrame, top_n=15) -> go.Figure:
     # невидимыми символами, отображаемый текст не меняется.
     label = [lbl + "\u200b" * i for i, lbl in enumerate(label)]
     texts = [f"{fmt_money(v)} · {fmt_int(c)} шт." for v, c in zip(d["Выручка"], d["Кол-во"])]
+    customdata = np.stack(
+        [
+            d["Услуга"],
+            d["Кол-во"].astype(str),
+            d["Выручка"].map(fmt_money),
+            d["Средняя цена"].map(fmt_money),
+            d["Пациенты"].astype(str),
+        ],
+        axis=-1,
+    )
     fig = go.Figure(
         go.Bar(
             x=d["Выручка"], y=label, orientation="h",
             text=texts, textposition="outside", cliponaxis=False,
             marker=dict(color=d["Выручка"], colorscale=SCALE_GREENS, showscale=False),
-            hovertemplate="%{text}<extra></extra>",
+            customdata=customdata,
+            hovertemplate=(
+                "<b>%{customdata[0]}</b><br>Выручка: %{customdata[2]}"
+                "<br>Оказано: %{customdata[1]} шт. · Средняя цена: %{customdata[3]}"
+                "<br>Пациенты: %{customdata[4]} чел.<extra></extra>"
+            ),
         )
     )
     fig.update_layout(
-        template=PLOTLY_TEMPLATE, height=max(400, 38 * len(d) + 120), bargap=0.35,
+        height=max(400, 38 * len(d) + 120), bargap=0.35,
         margin=dict(l=10, r=110, t=20, b=10),
+        yaxis=dict(automargin=True, title=""),
         xaxis_title="Выручка, ₽",
     )
-    return fig
+    return _finalize(fig)
 
 
 def chart_loyalty(patients_visits: pd.Series) -> go.Figure:
@@ -452,7 +522,7 @@ def chart_loyalty(patients_visits: pd.Series) -> go.Figure:
         annotations=[dict(text="визиты<br>пациентов", x=0.5, y=0.5,
                           font_size=14, showarrow=False, font_color="#667085")],
     )
-    return fig
+    return _finalize(fig)
 
 
 # ---------------------------------------------------------------- выгрузки
@@ -622,7 +692,10 @@ def main():
         )
 
         st.subheader("Динамика по дням")
-        st.plotly_chart(chart_daily(daily), use_container_width=True)
+        st.markdown("**Выручка по ДМС по дням**")
+        st.plotly_chart(chart_daily_revenue(daily), use_container_width=True)
+        st.markdown("**Уникальные пациенты по дням**")
+        st.plotly_chart(chart_daily_patients(daily), use_container_width=True)
 
         st.subheader("Лидеры периода")
         col_l, col_r = st.columns(2)
@@ -643,12 +716,13 @@ def main():
     with tab2:
         top1_share = ins["Доля выручки, %"].iloc[0]
         top3_share = ins["Доля выручки, %"].head(3).sum()
-        k1, k2, k3, k4 = st.columns(4)
+        k1, k2 = st.columns(2)
         k1.metric("Страховых в отчёте", fmt_int(len(ins)))
-        k2.metric("Лидер по выручке", ins["Страховая"].iloc[0],
-                  delta=fmt_pct(top1_share) + " выручки", delta_color="off")
-        k3.metric("Доля топ-3 страховых", fmt_pct(top3_share),
+        k2.metric("Доля топ-3 страховых", fmt_pct(top3_share),
                   help="Концентрация выручки: чем выше, тем сильнее клиника зависит от пары страховых")
+        k3, k4 = st.columns(2)
+        k3.metric("Лидер по выручке", ins["Страховая"].iloc[0],
+                  delta=fmt_pct(top1_share) + " выручки", delta_color="off")
         best_loyal = ins.sort_values("Средний чек пациента", ascending=False).iloc[0]
         k4.metric("Самый «дорогой» пациент у", best_loyal["Страховая"],
                   delta=fmt_money(best_loyal["Средний чек пациента"]) + " / пациент",
@@ -717,9 +791,29 @@ def main():
             )
 
         st.subheader("Топ-20 пациентов по выручке")
-        top_pat = patients.head(20).copy()
-        top_pat["Выручка"] = top_pat["Выручка"].map(fmt_money)
-        st.dataframe(top_pat, use_container_width=True, hide_index=True)
+        st.caption("Нажмите на строку пациента — раскроется состав его услуг за период.")
+        for _, p in patients.head(20).iterrows():
+            title = (
+                f"**{p['Пациент']}** · {fmt_money(p['Выручка'])} · "
+                f"{p['Визиты']} виз. · {p['Услуги']} усл. — {p['Страховые']}"
+            )
+            with st.expander(title, expanded=False):
+                rows = df[df["patient_id"] == p["_pid"]]
+                det = (
+                    rows.groupby("service")
+                    .agg(
+                        Даты=("date", lambda s: ", ".join(sorted({d.strftime('%d.%m') for d in s}))),
+                        **{"Кол-во": ("ins_cost", "size"),
+                           "Сумма": ("ins_cost", "sum"),
+                           "Средняя цена": ("ins_cost", "mean")},
+                    )
+                    .sort_values("Сумма", ascending=False)
+                    .reset_index()
+                    .rename(columns={"service": "Услуга"})
+                )
+                for col in ("Сумма", "Средняя цена"):
+                    det[col] = det[col].map(fmt_money)
+                st.dataframe(det, use_container_width=True, hide_index=True)
 
         with st.expander("Все услуги (полная таблица)"):
             svc_show = svc.copy()
@@ -748,7 +842,11 @@ def main():
                   delta=f"{fmt_int(row['Услуги'])} услуг", delta_color="off")
         c5.metric("Скидка к рознице", fmt_pct(row["Скидка к рознице, %"]))
 
-        st.plotly_chart(chart_daily(agg_daily(one)), use_container_width=True)
+        one_daily = agg_daily(one)
+        st.markdown("**Выручка по дням**")
+        st.plotly_chart(chart_daily_revenue(one_daily), use_container_width=True)
+        st.markdown("**Пациенты по дням**")
+        st.plotly_chart(chart_daily_patients(one_daily), use_container_width=True)
 
         col_s, col_p = st.columns(2)
         with col_s:
@@ -762,7 +860,7 @@ def main():
             one_pat = agg_patients(one)
             one_pat["Выручка"] = one_pat["Выручка"].map(fmt_money)
             st.dataframe(
-                one_pat.drop(columns=["Страховые"]),
+                one_pat.drop(columns=["Страховые", "_pid"]),
                 use_container_width=True, hide_index=True, height=440,
             )
 
@@ -780,7 +878,7 @@ def main():
             {
                 "Сводка по страховым": ins,
                 "Услуги": svc,
-                "Пациенты": patients,
+                "Пациенты": patients.drop(columns=["_pid"]),
                 "Исходные данные": raw_show,
             }
         )
@@ -793,14 +891,9 @@ def main():
 
         st.subheader("Контроль данных")
         zero_cost = df[df["ins_cost"] == 0]
-        over_price = df[df["ins_cost"] > df["retail"]]
-        a1, a2, a3 = st.columns(3)
+        a1, _a2, _a3 = st.columns(3)
         a1.metric("Услуг с нулевой оплатой страховой", fmt_int(len(zero_cost)),
                   help="Розничная стоимость этих услуг: " + fmt_money(zero_cost["retail"].sum()))
-        a2.metric("Страховая заплатила больше розницы", fmt_int(len(over_price)),
-                  help="Строк, где «Стоимость по страховой» выше «Розницы»")
-        a3.metric("Страховых после склейки названий",
-                  f"{df['insurer'].nunique()} из {df['insurer_raw'].nunique()}")
 
         if len(zero_cost):
             with st.expander(f"Услуги с нулевой оплатой ({len(zero_cost)})"):
@@ -808,16 +901,10 @@ def main():
                 z.columns = ["Дата", "Пациент", "Услуга", "Страховая", "Розница"]
                 z["Дата"] = z["Дата"].dt.strftime("%d.%m.%Y")
                 st.dataframe(z, use_container_width=True, hide_index=True)
-        if len(over_price):
-            with st.expander(f"Страховая заплатила больше розницы ({len(over_price)})"):
-                o = over_price[["date", "fio", "service", "insurer", "retail", "ins_cost"]].copy()
-                o.columns = ["Дата", "Пациент", "Услуга", "Страховая", "Розница", "По страховой"]
-                o["Дата"] = o["Дата"].dt.strftime("%d.%m.%Y")
-                st.dataframe(o, use_container_width=True, hide_index=True)
         if use_norm and meta["merged_insurers"]:
-            with st.expander("Как склеились названия страховых"):
+            with st.expander("Как объединились названия страховых"):
                 rows = [
-                    {"Каноническое название": k, "Варианты в отчёте": " · ".join(v)}
+                    {"Единое название": k, "Варианты в отчёте": " · ".join(v)}
                     for k, v in sorted(meta["merged_insurers"].items())
                 ]
                 st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
